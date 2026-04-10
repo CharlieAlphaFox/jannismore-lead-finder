@@ -406,7 +406,7 @@ export default function NewCampaignPage() {
               <Label htmlFor="name">Campaign Name</Label>
               <Input
                 id="name"
-                placeholder="e.g., Miami Dentists Q1"
+                placeholder="e.g., African Coffee Exporters Q1"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
               />
@@ -416,7 +416,7 @@ export default function NewCampaignPage() {
               <Label htmlFor="description">What leads do you want to find?</Label>
               <Textarea
                 id="description"
-                placeholder={"Describe in plain English what you're looking for. For example:\n\nFind dentists and orthodontists in Miami FL. I need their email addresses, phone numbers, and websites. Focus on practices with good ratings that might need help with their online presence."}
+                placeholder={"Describe in plain English what you're looking for. For example:\n\nFind coffee exporters, farm cooperatives, and agricultural suppliers in Kenya, Nigeria, and South Africa. I need their email addresses, phone numbers, and websites."}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 rows={6}

@@ -1,6 +1,6 @@
 import { getDb } from "../db";
 import { leads, campaigns, analyticsEvents, apifyRuns } from "../db/schema";
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { coerceActorInput } from "./coerce-input";
 import { runActorAndCollect, ApifyError } from "./runner";
 import { normalizeSingleItem } from "./normalizer";
@@ -58,6 +58,8 @@ export async function runSingleActorDiscovery(
 
   const campaign = db.select().from(campaigns).where(eq(campaigns.id, campaignId)).get();
   const provider: AIProvider = (campaign?.aiProvider as AIProvider) ?? getDefaultAIProvider();
+  const keywordBlacklist: string[] = (campaign?.keywordBlacklist as string[]) ?? [];
+  const requireEmail: boolean = (campaign?.requireEmail as boolean) ?? false;
 
   const totalItems = result.items.length;
   let inserted = 0;
@@ -66,13 +68,33 @@ export async function runSingleActorDiscovery(
   for (let i = 0; i < totalItems; i++) {
     const { lead } = await normalizeSingleItem(actorId, result.items[i], campaignId, result.runId, provider);
 
+    // Skip leads whose display name contains a blacklisted keyword
+    if (keywordBlacklist.length > 0 && lead.displayName) {
+      const nameLower = lead.displayName.toLowerCase();
+      const isBlacklisted = keywordBlacklist.some((kw) => nameLower.includes(kw.toLowerCase().trim()));
+      if (isBlacklisted) {
+        deduplicated++;
+        continue;
+      }
+    }
+
+    // Skip leads with no email if campaign requires one
+    if (requireEmail && !lead.email) {
+      deduplicated++;
+      continue;
+    }
+
     let existing = false;
     if (lead.website) {
-      const found = db.select().from(leads).where(eq(leads.website, lead.website)).get();
+      const found = db.select().from(leads).where(
+        and(eq(leads.campaignId, campaignId), eq(leads.website, lead.website))
+      ).get();
       if (found) existing = true;
     }
     if (!existing && lead.email) {
-      const found = db.select().from(leads).where(eq(leads.email, lead.email)).get();
+      const found = db.select().from(leads).where(
+        and(eq(leads.campaignId, campaignId), eq(leads.email, lead.email))
+      ).get();
       if (found) existing = true;
     }
 
@@ -197,7 +219,7 @@ export async function runCampaignDiscovery(campaignId: number): Promise<Discover
     .where(eq(campaigns.id, campaignId))
     .run();
 
-  const totalInserted = totalInsertedSoFar;
+  const totalInserted = results.reduce((s, r) => s + r.inserted, 0);
 
   if (campaign.autoEnrich && totalInserted > 0) {
     try {

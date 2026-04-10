@@ -33,7 +33,9 @@ import { Separator } from "@/components/ui/separator";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useActors } from "@/hooks/use-actors";
 import { toast } from "sonner";
-import { Play, Pause, ArrowLeft, AlertCircle, ExternalLink, Loader2, CheckCircle2, XCircle, Clock, Trash2, Settings, ChevronsRight, Info, Zap, Power, BarChart3, ToggleLeft, Type, Tag, RotateCw, SlidersHorizontal, Plus, X, Hash, Link2, ToggleRight, ChevronDown, ChevronRight } from "lucide-react";
+import { Play, Pause, ArrowLeft, AlertCircle, ExternalLink, Loader2, CheckCircle2, XCircle, Clock, Trash2, Settings, ChevronsRight, Info, Zap, Power, BarChart3, ToggleLeft, Type, Tag, RotateCw, SlidersHorizontal, Plus, X, Hash, Link2, ToggleRight, ChevronDown, ChevronRight, Search, Download } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -63,11 +65,14 @@ interface CampaignDetail {
   searchParams: Record<string, unknown>;
   kpiDefinitions?: Array<{ id: string; label: string; type: "boolean" | "text"; description?: string }>;
   leadFieldDefinitions?: LeadFieldDefinition[];
+  keywordBlacklist?: string[];
+  requireEmail?: boolean;
   leads: Array<{
     id: number;
     displayName: string | null;
     email: string | null;
     phone: string | null;
+    country: string | null;
     score: number;
     status: string;
     source: string;
@@ -81,6 +86,8 @@ interface CampaignDetail {
     actorId: string;
     status: string;
     resultCount: number;
+    insertedCount: number | null;
+    deduplicatedCount: number | null;
     costUsd: number | null;
     startedAt: string;
   }>;
@@ -125,12 +132,22 @@ export default function CampaignDetailPage() {
     enrichmentConcurrency: number | "";
     actorConfigs: Record<string, Record<string, string>>;
     actorOrder: string[];
+    keywordBlacklist: string[];
+    requireEmail: boolean;
   } | null>(null);
+  const [blacklistInput, setBlacklistInput] = useState("");
   const [globalEnrichConcurrency, setGlobalEnrichConcurrency] = useState<number>(1);
   const [editLeadFields, setEditLeadFields] = useState<LeadFieldDefinition[]>([]);
   const [editKpis, setEditKpis] = useState<KpiDefinition[]>([]);
   const [collapsedActors, setCollapsedActors] = useState<Set<string>>(new Set());
   const [addActorOpen, setAddActorOpen] = useState(false);
+  const [rescuing, setRescuing] = useState(false);
+  const [scrapingEmails, setScrapingEmails] = useState(false);
+  const [selectedLeads, setSelectedLeads] = useState<Set<number>>(new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false);
+  const [leadSearch, setLeadSearch] = useState("");
+  const [leadStatusFilter, setLeadStatusFilter] = useState<string>("all");
 
   const openSettings = () => {
     if (!campaign) return;
@@ -150,7 +167,10 @@ export default function CampaignDetailPage() {
       enrichmentConcurrency: ((campaign as unknown as Record<string, unknown>).enrichmentConcurrency as number) || "",
       actorConfigs: configs,
       actorOrder: [...(campaign.apifyActors || [])],
+      keywordBlacklist: campaign.keywordBlacklist ? [...campaign.keywordBlacklist] : [],
+      requireEmail: campaign.requireEmail ?? false,
     });
+    setBlacklistInput("");
     setEditLeadFields(campaign.leadFieldDefinitions ? campaign.leadFieldDefinitions.map((f) => ({ ...f })) : []);
     setEditKpis(campaign.kpiDefinitions ? campaign.kpiDefinitions.map((k) => ({ ...k })) : []);
     setCollapsedActors(new Set(campaign.apifyActors || []));
@@ -194,6 +214,8 @@ export default function CampaignDetailPage() {
           apifyActors: editSettings.actorOrder,
           leadFieldDefinitions: editLeadFields.filter((f) => f.label.trim()),
           kpiDefinitions: editKpis.filter((k) => k.label.trim()),
+          keywordBlacklist: editSettings.keywordBlacklist,
+          requireEmail: editSettings.requireEmail,
         }),
       });
       if (!res.ok) throw new Error("Failed to save settings");
@@ -256,6 +278,7 @@ export default function CampaignDetailPage() {
             displayName: data.displayName,
             email: data.email,
             phone: data.phone,
+            country: null,
             score: 0,
             status: data.status,
             source: data.source,
@@ -375,6 +398,31 @@ export default function CampaignDetailPage() {
     }
   };
 
+  const handleRescue = async () => {
+    if (!campaign) return;
+    setRescuing(true);
+    try {
+      const res = await fetch(`/api/campaigns/${campaign.id}/rescue`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || "Rescue failed");
+        return;
+      }
+      if (data.rescued > 0) {
+        toast.success(`Rescued ${data.rescued} leads from stuck run`);
+      } else {
+        toast.info("Run stopped — no new leads to rescue");
+      }
+      setRunningActor(null);
+      setDiscoveryProgress(null);
+      load();
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setRescuing(false);
+    }
+  };
+
   const handleSkipEnrichment = async (leadId: number) => {
     try {
       await fetch(`/api/leads/${leadId}`, {
@@ -415,6 +463,63 @@ export default function CampaignDetailPage() {
         });
         load();
       });
+  };
+
+  const handleRetryFailed = async () => {
+    if (!campaign) return;
+    const failedIds = campaign.leads.filter((l) => l.status === "failed").map((l) => l.id);
+    if (failedIds.length === 0) return;
+    // Reset all failed leads to "new" so they get picked up by enrichment
+    await Promise.all(
+      failedIds.map((id) =>
+        fetch(`/api/leads/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "new" }),
+        })
+      )
+    );
+    toast.success(`${failedIds.length} failed lead${failedIds.length !== 1 ? "s" : ""} queued for retry`);
+    load();
+    triggerEnrichment();
+  };
+
+  const handleScrapeEmails = async () => {
+    if (!campaign) return;
+    setScrapingEmails(true);
+    try {
+      const res = await fetch(`/api/campaigns/${campaign.id}/scrape-emails`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed");
+      toast.success(data.message);
+      load();
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setScrapingEmails(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedLeads.size === 0) return;
+    setBulkDeleting(true);
+    try {
+      const ids = Array.from(selectedLeads);
+      const res = await fetch("/api/leads/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      if (!res.ok) throw new Error("Bulk delete failed");
+      toast.success(`Deleted ${ids.length} lead${ids.length !== 1 ? "s" : ""}`);
+      setSelectedLeads(new Set());
+      setBulkDeleteConfirm(false);
+      load();
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setBulkDeleting(false);
+    }
   };
 
   const addEditLeadField = () => {
@@ -528,9 +633,10 @@ export default function CampaignDetailPage() {
     converted: "bg-emerald-100 text-emerald-800",
     declined: "bg-red-100 text-red-800",
     archived: "bg-gray-100 text-gray-800",
+    failed: "bg-red-100 text-red-700 border border-red-300",
   };
 
-  const latestRunByActor = new Map<string, { status: string; resultCount: number; startedAt: string }>();
+  const latestRunByActor = new Map<string, { status: string; resultCount: number; insertedCount: number | null; deduplicatedCount: number | null; startedAt: string }>();
   for (const run of campaign.runs) {
     const existing = latestRunByActor.get(run.actorId);
     if (!existing || new Date(run.startedAt) > new Date(existing.startedAt)) {
@@ -666,7 +772,7 @@ export default function CampaignDetailPage() {
                   const actor = getActorById(actorId);
                   const latestRun = latestRunByActor.get(actorId);
                   const actorIsRunning = runningActor === actorId || latestRun?.status === "running";
-                  const anyActorRunning = runningActor !== null || campaign.runs.some((r) => r.status === "running");
+                  const anyActorRunning = actorIsRunning;
                   return (
                     <div key={actorId} className="rounded-lg border p-3">
                       <div className="flex items-center justify-between">
@@ -681,9 +787,27 @@ export default function CampaignDetailPage() {
                             </Badge>
                           )}
                           {!actorIsRunning && latestRun?.status === "succeeded" && (
-                            <Badge variant="outline" className="gap-1 border-green-300 text-green-700">
-                              <CheckCircle2 className="h-3 w-3" /> {latestRun.resultCount} results
-                            </Badge>
+                            <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                              <Badge variant="outline" className="gap-1 border-green-300 text-green-700">
+                                <CheckCircle2 className="h-3 w-3" />
+                                {latestRun.insertedCount !== null ? `${latestRun.insertedCount} new` : `${latestRun.resultCount} results`}
+                              </Badge>
+                              {latestRun.deduplicatedCount !== null && latestRun.deduplicatedCount > 0 && (
+                                <Badge variant="outline" className="gap-1 text-muted-foreground text-xs">
+                                  {latestRun.deduplicatedCount} dupes skipped
+                                </Badge>
+                              )}
+                              {latestRun.insertedCount === 0 && latestRun.resultCount > 0 && (
+                                <Badge variant="outline" className="gap-1 border-amber-300 text-amber-700 text-xs">
+                                  {latestRun.resultCount} fetched, 0 new
+                                </Badge>
+                              )}
+                              {latestRun.resultCount === 0 && (
+                                <Badge variant="outline" className="gap-1 border-amber-300 text-amber-700 text-xs">
+                                  0 results from Apify
+                                </Badge>
+                              )}
+                            </div>
                           )}
                           {!actorIsRunning && latestRun?.status === "failed" && (
                             <Badge variant="outline" className="gap-1 border-red-300 text-red-700">
@@ -692,6 +816,20 @@ export default function CampaignDetailPage() {
                           )}
                           {!latestRun && !anyActorRunning && (
                             <Badge variant="secondary">Not run yet</Badge>
+                          )}
+                          {actorIsRunning && (
+                            <Button
+                              size="sm"
+                              variant="destructive"
+                              className="cursor-pointer"
+                              disabled={rescuing}
+                              onClick={handleRescue}
+                              title="Stop the stuck run and rescue any results already collected"
+                            >
+                              {rescuing
+                                ? <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Rescuing...</>
+                                : <><XCircle className="mr-1.5 h-3.5 w-3.5" /> Stop & Rescue</>}
+                            </Button>
                           )}
                           <Button
                             size="sm"
@@ -707,11 +845,6 @@ export default function CampaignDetailPage() {
                           </Button>
                         </div>
                       </div>
-                      {lastActorResult?.actorId === actorId && (
-                        <p className="text-xs text-green-600 mt-2">
-                          Found {lastActorResult.total} results, {lastActorResult.inserted} new leads added
-                        </p>
-                      )}
                       {actorIsRunning && (
                         <p className="text-xs text-muted-foreground mt-2">
                           {discoveryProgress
@@ -880,13 +1013,65 @@ export default function CampaignDetailPage() {
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" size="sm" className="h-7 gap-1.5 text-xs">
+                    <Download className="h-3.5 w-3.5" />
+                    Export CSV
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-48">
+                  <DropdownMenuLabel>Download as CSV</DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  {([
+                    { label: `All leads (${campaign.leads.length})`, url: `/api/campaigns/${campaign.id}/export` },
+                    ...( ["qualified", "new", "failed", "converted", "declined"] as const)
+                      .map((s) => ({ label: `${s.charAt(0).toUpperCase() + s.slice(1)} only (${campaign.leads.filter((l) => l.status === s).length})`, url: `/api/campaigns/${campaign.id}/export?status=${s}`, count: campaign.leads.filter((l) => l.status === s).length }))
+                      .filter((o) => !("count" in o) || (o as { count: number }).count > 0),
+                  ]).map((option) => (
+                    <DropdownMenuCheckboxItem
+                      key={option.url}
+                      checked={false}
+                      onCheckedChange={() => {
+                        const a = document.createElement("a");
+                        a.href = option.url;
+                        a.setAttribute("download", "");
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                      }}
+                    >
+                      {option.label}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
-            {unenrichedCount > 0 && (
-              <div className="flex items-center gap-2 text-sm font-normal text-muted-foreground">
-                {isEnrichmentActive && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>{unenrichedCount} of {campaign.leads.length} awaiting enrichment</span>
-              </div>
-            )}
+            <div className="flex items-center gap-3 flex-wrap justify-end">
+              {unenrichedCount > 0 && (
+                <div className="flex items-center gap-2 text-sm font-normal text-muted-foreground">
+                  {isEnrichmentActive && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{unenrichedCount} of {campaign.leads.length} awaiting enrichment</span>
+                </div>
+              )}
+              {campaign.leads.filter((l) => l.status === "failed").length > 0 && (
+                <div className="flex items-center gap-2">
+                  <Badge variant="outline" className="gap-1 border-red-300 text-red-700 text-xs">
+                    <XCircle className="h-3 w-3" />
+                    {campaign.leads.filter((l) => l.status === "failed").length} failed
+                  </Badge>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 gap-1.5 text-xs border-red-300 text-red-700 hover:bg-red-50"
+                    onClick={handleRetryFailed}
+                    title="Reset failed leads to 'new' and re-run enrichment"
+                  >
+                    <RotateCw className="h-3.5 w-3.5" /> Retry Failed
+                  </Button>
+                </div>
+              )}
+            </div>
           </div>
         </CardHeader>
         <CardContent>
@@ -930,6 +1115,21 @@ export default function CampaignDetailPage() {
               return new Date(dateStr).toLocaleDateString();
             };
 
+            const filteredLeads = campaign.leads.filter((lead) => {
+              const matchesStatus = leadStatusFilter === "all" || lead.status === leadStatusFilter;
+              const searchLower = leadSearch.toLowerCase();
+              const matchesSearch = !searchLower || (
+                (lead.displayName?.toLowerCase().includes(searchLower)) ||
+                (lead.email?.toLowerCase().includes(searchLower)) ||
+                ((lead as { country?: string | null }).country?.toLowerCase().includes(searchLower)) ||
+                (lead.phone?.toLowerCase().includes(searchLower))
+              );
+              return matchesStatus && matchesSearch;
+            });
+
+            const allFilteredSelected = filteredLeads.length > 0 && filteredLeads.every((l) => selectedLeads.has(l.id));
+            const someFilteredSelected = filteredLeads.some((l) => selectedLeads.has(l.id));
+
             return campaign.leads.length === 0 ? (
               <div className="text-sm text-muted-foreground py-8 text-center space-y-2">
                 {runningActor && discoveryProgress ? (
@@ -947,107 +1147,247 @@ export default function CampaignDetailPage() {
                 )}
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="min-w-[180px] max-w-[200px]">Label</TableHead>
-                      {dynFields.filter((f) => extraColumns.has(`field:${f.id}`)).map((f) => (
-                        <TableHead key={f.id} className="min-w-[120px] max-w-[200px]">{f.label}</TableHead>
-                      ))}
-                      <TableHead className="min-w-[80px] max-w-[200px]">Added</TableHead>
-                      <TableHead className="min-w-[70px] max-w-[200px]">Score</TableHead>
-                      <TableHead className="min-w-[100px] max-w-[200px]">Status</TableHead>
-                      <TableHead className="min-w-[60px] max-w-[200px]">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {campaign.leads.map((lead) => {
-                      const status = displayStatus(lead);
-                      const label = getLeadDisplayName({
-                        displayName: lead.displayName,
-                        rawData: lead.rawData ?? undefined,
-                        mappedData: lead.mappedData ?? undefined,
-                      });
+              <div className="space-y-3">
+                {/* Filter bar */}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="relative flex-1 min-w-[180px]">
+                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+                    <Input
+                      className="pl-8 h-8 text-sm"
+                      placeholder="Search by name, email, country…"
+                      value={leadSearch}
+                      onChange={(e) => setLeadSearch(e.target.value)}
+                    />
+                  </div>
+                  <Select value={leadStatusFilter} onValueChange={setLeadStatusFilter}>
+                    <SelectTrigger className="h-8 text-sm w-[140px]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All statuses</SelectItem>
+                      <SelectItem value="new">New</SelectItem>
+                      <SelectItem value="enriching">Enriching</SelectItem>
+                      <SelectItem value="qualified">Qualified</SelectItem>
+                      <SelectItem value="converted">Converted</SelectItem>
+                      <SelectItem value="declined">Declined</SelectItem>
+                      <SelectItem value="archived">Archived</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {(leadSearch || leadStatusFilter !== "all") && (
+                    <Button variant="ghost" size="sm" className="h-8 px-2 text-xs text-muted-foreground" onClick={() => { setLeadSearch(""); setLeadStatusFilter("all"); }}>
+                      <X className="h-3.5 w-3.5 mr-1" /> Clear
+                    </Button>
+                  )}
+                </div>
 
-                      return (
-                        <TableRow key={lead.id}>
-                          <TableCell className="overflow-hidden max-w-[200px]">
-                            <Link href={`/leads/${lead.id}`} className="font-medium hover:underline break-words line-clamp-2">
-                              {label}
-                            </Link>
+                {/* Bulk action bar */}
+                {selectedLeads.size > 0 && (
+                  <div className="flex items-center gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2">
+                    <span className="text-sm font-medium">{selectedLeads.size} lead{selectedLeads.size !== 1 ? "s" : ""} selected</span>
+                    <div className="flex-1" />
+                    <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => setSelectedLeads(new Set())}>
+                      Deselect all
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      className="h-7 gap-1.5 text-xs"
+                      onClick={() => setBulkDeleteConfirm(true)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete {selectedLeads.size}
+                    </Button>
+                  </div>
+                )}
+
+                {/* Confirmation dialog */}
+                <Dialog open={bulkDeleteConfirm} onOpenChange={setBulkDeleteConfirm}>
+                  <DialogContent>
+                    <DialogHeader>
+                      <DialogTitle>Delete {selectedLeads.size} lead{selectedLeads.size !== 1 ? "s" : ""}?</DialogTitle>
+                      <DialogDescription>
+                        This will permanently delete {selectedLeads.size} lead{selectedLeads.size !== 1 ? "s" : ""} and all their enrichment data. This action cannot be undone.
+                      </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter>
+                      <Button variant="outline" onClick={() => setBulkDeleteConfirm(false)} disabled={bulkDeleting}>Cancel</Button>
+                      <Button variant="destructive" onClick={handleBulkDelete} disabled={bulkDeleting}>
+                        {bulkDeleting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                        Delete
+                      </Button>
+                    </DialogFooter>
+                  </DialogContent>
+                </Dialog>
+
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="w-[40px]">
+                          <Checkbox
+                            checked={allFilteredSelected ? true : someFilteredSelected ? "indeterminate" : false}
+                            onCheckedChange={(checked) => {
+                              setSelectedLeads((prev) => {
+                                const next = new Set(prev);
+                                if (checked) {
+                                  filteredLeads.forEach((l) => next.add(l.id));
+                                } else {
+                                  filteredLeads.forEach((l) => next.delete(l.id));
+                                }
+                                return next;
+                              });
+                            }}
+                            aria-label="Select all"
+                          />
+                        </TableHead>
+                        <TableHead className="min-w-[180px] max-w-[200px]">Label</TableHead>
+                        <TableHead className="min-w-[110px] max-w-[150px]">Country</TableHead>
+                        {dynFields.filter((f) => extraColumns.has(`field:${f.id}`)).map((f) => (
+                          <TableHead key={f.id} className="min-w-[120px] max-w-[200px]">{f.label}</TableHead>
+                        ))}
+                        <TableHead className="min-w-[80px] max-w-[200px]">Added</TableHead>
+                        <TableHead className="min-w-[70px] max-w-[200px]">Score</TableHead>
+                        <TableHead className="min-w-[100px] max-w-[200px]">Status</TableHead>
+                        <TableHead className="min-w-[60px] max-w-[200px]">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredLeads.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={7 + dynFields.filter((f) => extraColumns.has(`field:${f.id}`)).length} className="text-center text-sm text-muted-foreground py-8">
+                            No leads match your filter.
                           </TableCell>
-                          {dynFields.filter((f) => extraColumns.has(`field:${f.id}`)).map((f) => {
-                            const val = resolveFieldValue(lead, f);
-                            if ((f.type === "url" || val.startsWith("http")) && val !== "—") {
+                        </TableRow>
+                      ) : filteredLeads.map((lead) => {
+                        const status = displayStatus(lead);
+                        const label = getLeadDisplayName({
+                          displayName: lead.displayName,
+                          rawData: lead.rawData ?? undefined,
+                          mappedData: lead.mappedData ?? undefined,
+                        });
+                        const isSelected = selectedLeads.has(lead.id);
+
+                        return (
+                          <TableRow key={lead.id} className={isSelected ? "bg-muted/40" : undefined}>
+                            <TableCell className="w-[40px]">
+                              <Checkbox
+                                checked={isSelected}
+                                onCheckedChange={(checked) => {
+                                  setSelectedLeads((prev) => {
+                                    const next = new Set(prev);
+                                    if (checked) next.add(lead.id);
+                                    else next.delete(lead.id);
+                                    return next;
+                                  });
+                                }}
+                                aria-label={`Select ${label}`}
+                              />
+                            </TableCell>
+                            <TableCell className="overflow-hidden max-w-[200px]">
+                              <Link href={`/leads/${lead.id}`} className="font-medium hover:underline break-words line-clamp-2">
+                                {label}
+                              </Link>
+                            </TableCell>
+                            <TableCell className="text-sm max-w-[150px] truncate text-muted-foreground">
+                              {(lead as { country?: string | null }).country || "—"}
+                            </TableCell>
+                            {dynFields.filter((f) => extraColumns.has(`field:${f.id}`)).map((f) => {
+                              const val = resolveFieldValue(lead, f);
+                              if ((f.type === "url" || val.startsWith("http")) && val !== "—") {
+                                return (
+                                  <TableCell key={f.id} className="text-xs truncate max-w-[200px]">
+                                    <a href={val} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+                                      {val.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]}
+                                    </a>
+                                  </TableCell>
+                                );
+                              }
                               return (
-                                <TableCell key={f.id} className="text-xs truncate max-w-[200px]">
-                                  <a href={val} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
-                                    {val.replace(/^https?:\/\/(www\.)?/, "").split("/")[0]}
-                                  </a>
+                                <TableCell key={f.id} className="text-sm truncate max-w-[200px]">
+                                  {val}
                                 </TableCell>
                               );
-                            }
-                            return (
-                              <TableCell key={f.id} className="text-sm truncate max-w-[200px]">
-                                {val}
-                              </TableCell>
-                            );
-                          })}
-                          <TableCell className="text-xs text-muted-foreground whitespace-nowrap max-w-[200px]">
-                            {formatRelativeTime(lead.createdAt)}
-                          </TableCell>
-                          <TableCell className="max-w-[200px]">
-                            {lead.status === "new" || lead.status === "enriching"
-                              ? <Badge variant="outline">---</Badge>
-                              : <ScoreBadgeCompact score={lead.score} />}
-                          </TableCell>
-                          <TableCell className="max-w-[200px]">
-                            <Badge className={statusColor[status] || ""}>{status}</Badge>
-                          </TableCell>
-                          <TableCell className="max-w-[200px]">
-                            {reEnrichingLeads.has(lead.id) ? (
-                              <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                            ) : (lead.status === "new" || lead.status === "enriching") ? (
-                              <div className="flex items-center gap-0.5">
-                                {lead.status === "new" && (
+                            })}
+                            <TableCell className="text-xs text-muted-foreground whitespace-nowrap max-w-[200px]">
+                              {formatRelativeTime(lead.createdAt)}
+                            </TableCell>
+                            <TableCell className="max-w-[200px]">
+                              {lead.status === "new" || lead.status === "enriching"
+                                ? <Badge variant="outline">---</Badge>
+                                : <ScoreBadgeCompact score={lead.score} />}
+                            </TableCell>
+                            <TableCell className="max-w-[200px]">
+                              {lead.status === "failed" ? (
+                                <Badge
+                                  className={statusColor["failed"]}
+                                  title={(lead.mappedData as Record<string, unknown> | null)?._enrichmentError
+                                    ? String((lead.mappedData as Record<string, unknown>)._enrichmentError)
+                                    : "Enrichment failed — click Retry Failed to try again"}
+                                >
+                                  <AlertCircle className="h-3 w-3 mr-1" />
+                                  failed
+                                </Badge>
+                              ) : (
+                                <Badge className={statusColor[status] || ""}>{status}</Badge>
+                              )}
+                            </TableCell>
+                            <TableCell className="max-w-[200px]">
+                              {reEnrichingLeads.has(lead.id) ? (
+                                <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                              ) : (lead.status === "new" || lead.status === "enriching") ? (
+                                <div className="flex items-center gap-0.5">
+                                  {lead.status === "new" && (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="cursor-pointer"
+                                      onClick={() => handleReEnrich(lead.id)}
+                                      title="Enrich lead"
+                                    >
+                                      <Zap className="h-4 w-4" />
+                                    </Button>
+                                  )}
                                   <Button
                                     size="sm"
                                     variant="ghost"
                                     className="cursor-pointer"
-                                    onClick={() => handleReEnrich(lead.id)}
-                                    title="Enrich lead"
+                                    onClick={() => handleSkipEnrichment(lead.id)}
+                                    title="Skip enrichment"
                                   >
-                                    <Zap className="h-4 w-4" />
+                                    <ChevronsRight className="h-4 w-4" />
                                   </Button>
-                                )}
+                                </div>
+                              ) : lead.status === "failed" ? (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="cursor-pointer text-red-600 hover:text-red-700 hover:bg-red-50"
+                                  onClick={() => handleReEnrich(lead.id)}
+                                  title="Retry enrichment"
+                                >
+                                  <RotateCw className="h-4 w-4" />
+                                </Button>
+                              ) : (lead.status === "qualified" || lead.status === "converted" || lead.status === "declined") ? (
                                 <Button
                                   size="sm"
                                   variant="ghost"
                                   className="cursor-pointer"
-                                  onClick={() => handleSkipEnrichment(lead.id)}
-                                  title="Skip enrichment"
+                                  onClick={() => handleReEnrich(lead.id)}
+                                  title="Re-enrich"
                                 >
-                                  <ChevronsRight className="h-4 w-4" />
+                                  <RotateCw className="h-4 w-4" />
                                 </Button>
-                              </div>
-                            ) : (lead.status === "qualified" || lead.status === "converted" || lead.status === "declined") ? (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="cursor-pointer"
-                                onClick={() => handleReEnrich(lead.id)}
-                                title="Re-enrich"
-                              >
-                                <RotateCw className="h-4 w-4" />
-                              </Button>
-                            ) : null}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
+                              ) : null}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+                {filteredLeads.length < campaign.leads.length && (
+                  <p className="text-xs text-muted-foreground text-right">Showing {filteredLeads.length} of {campaign.leads.length} leads</p>
+                )}
               </div>
             );
           })()}
@@ -1421,6 +1761,80 @@ export default function CampaignDetailPage() {
               </div>
             </div>
           )}
+
+              <Separator />
+              <div className="flex items-center justify-between rounded-lg border p-3">
+                <div className="space-y-0.5">
+                  <Label className="text-sm font-semibold flex items-center gap-2">
+                    <Tag className="h-4 w-4" /> Require Email
+                  </Label>
+                  <p className="text-xs text-muted-foreground">Only save leads that have an email address. Leads without emails are discarded at discovery time.</p>
+                </div>
+                <Switch
+                  checked={editSettings?.requireEmail ?? false}
+                  onCheckedChange={(checked) => editSettings && setEditSettings({ ...editSettings, requireEmail: checked })}
+                />
+              </div>
+
+              <Separator />
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <Label className="text-base font-semibold flex items-center gap-2">
+                    <X className="h-4 w-4 text-destructive" /> Keyword Blacklist
+                  </Label>
+                </div>
+                <p className="text-xs text-muted-foreground">Leads whose business name contains any of these keywords will be automatically skipped during discovery.</p>
+                <div className="flex gap-2">
+                  <Input
+                    value={blacklistInput}
+                    onChange={(e) => setBlacklistInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && blacklistInput.trim() && editSettings) {
+                        const kw = blacklistInput.trim().toLowerCase();
+                        if (!editSettings.keywordBlacklist.includes(kw)) {
+                          setEditSettings({ ...editSettings, keywordBlacklist: [...editSettings.keywordBlacklist, kw] });
+                        }
+                        setBlacklistInput("");
+                      }
+                    }}
+                    placeholder="e.g. restaurant, cafe, hotel"
+                    className="h-8 text-sm"
+                  />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 px-3 shrink-0"
+                    onClick={() => {
+                      if (blacklistInput.trim() && editSettings) {
+                        const kw = blacklistInput.trim().toLowerCase();
+                        if (!editSettings.keywordBlacklist.includes(kw)) {
+                          setEditSettings({ ...editSettings, keywordBlacklist: [...editSettings.keywordBlacklist, kw] });
+                        }
+                        setBlacklistInput("");
+                      }
+                    }}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+                {editSettings && editSettings.keywordBlacklist.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {editSettings.keywordBlacklist.map((kw) => (
+                      <Badge key={kw} variant="secondary" className="gap-1 text-xs pr-1">
+                        {kw}
+                        <button
+                          onClick={() => setEditSettings({ ...editSettings, keywordBlacklist: editSettings.keywordBlacklist.filter((k) => k !== kw) })}
+                          className="ml-0.5 hover:text-destructive"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </Badge>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">No keywords added yet.</p>
+                )}
+              </div>
 
           <SheetFooter>
             <Button variant="outline" onClick={() => setSettingsOpen(false)}>Cancel</Button>

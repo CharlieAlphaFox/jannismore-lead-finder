@@ -13,7 +13,23 @@ export function coerceActorInput(
   const descriptions = actor?.inputFieldDescriptions;
   const result: Record<string, unknown> = {};
 
+  // Fields that must stay as newline-joined strings (not arrays) for specific actors
+  const stringJoinFields: Record<string, string[]> = {
+    "apify/google-search-scraper": ["queries"],
+  };
+  const joinAsString = stringJoinFields[actorId] ?? [];
+
   for (const [key, value] of Object.entries(input)) {
+    // If this field must be a plain string for this actor, join arrays with newlines
+    if (joinAsString.includes(key)) {
+      if (Array.isArray(value)) {
+        result[key] = value.join("\n");
+      } else {
+        result[key] = value;
+      }
+      continue;
+    }
+
     if (typeof value !== "string") {
       result[key] = value;
       continue;
@@ -46,6 +62,13 @@ export function coerceActorInput(
           parsed = undefined;
         }
       }
+    }
+
+    // countryCode: lowercase, and skip entirely if empty (continent-level searches)
+    if (key === "countryCode" && typeof value === "string") {
+      const lower = value.toLowerCase().trim();
+      if (lower !== "") result[key] = lower;
+      continue;
     }
 
     result[key] = parsed !== undefined ? parsed : value;

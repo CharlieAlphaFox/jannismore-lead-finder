@@ -97,3 +97,14 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 
   return NextResponse.json(updated);
 }
+
+export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const db = getDb();
+  const leadId = parseInt(id);
+
+  db.delete(leadPersonalization).where(eq(leadPersonalization.leadId, leadId)).run();
+  db.delete(leads).where(eq(leads.id, leadId)).run();
+
+  return NextResponse.json({ deleted: true });
+}

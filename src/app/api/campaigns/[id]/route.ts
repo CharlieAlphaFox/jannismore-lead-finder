@@ -17,7 +17,30 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   if (!campaign) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   const campaignLeads = db.select().from(leads).where(eq(leads.campaignId, campaign.id)).all();
-  const runs = db.select().from(apifyRuns).where(eq(apifyRuns.campaignId, campaign.id)).all();
+  const rawRuns = db.select().from(apifyRuns).where(eq(apifyRuns.campaignId, campaign.id)).all();
+
+  // Enrich runs with inserted/deduplicated counts from analytics events
+  const runEvents = db.select().from(analyticsEvents)
+    .where(eq(analyticsEvents.campaignId, campaign.id))
+    .all()
+    .filter((e) => e.eventType === "apify_run_completed");
+
+  const runEventByRunId = new Map<string, { inserted: number; deduplicated: number }>();
+  for (const e of runEvents) {
+    const meta = e.metadata as Record<string, unknown>;
+    if (meta?.runId && typeof meta.runId === "string") {
+      runEventByRunId.set(meta.runId, {
+        inserted: (meta.inserted as number) ?? 0,
+        deduplicated: (meta.deduplicated as number) ?? 0,
+      });
+    }
+  }
+
+  const runs = rawRuns.map((r) => ({
+    ...r,
+    insertedCount: runEventByRunId.get(r.runId)?.inserted ?? null,
+    deduplicatedCount: runEventByRunId.get(r.runId)?.deduplicated ?? null,
+  }));
 
   const apifyCost = runs.reduce((s, r) => s + (r.costUsd ?? 0), 0);
   const llmLeadCost = campaignLeads.reduce((s, l) => s + ((l.llmCostUsd as number) ?? 0), 0);

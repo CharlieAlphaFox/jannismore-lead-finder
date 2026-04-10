@@ -50,6 +50,7 @@ export async function normalizeSingleItem(
       }
     }
     if (staticFields.phone) lead.phone = staticFields.phone;
+    if (staticFields.country) lead.country = staticFields.country;
     lead.llmCostUsd = costUsd;
     lead.llmInputTokens = inputTokens;
     lead.llmOutputTokens = outputTokens;

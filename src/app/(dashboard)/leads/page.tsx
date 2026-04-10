@@ -249,7 +249,7 @@ export default function LeadsPage() {
     const params = new URLSearchParams();
     params.set("campaignId", String(selectedCampaignId));
     if (statusFilter !== "all") params.set("status", statusFilter);
-    params.set("limit", "500");
+    params.set("limit", "10000");
     fetch(`/api/leads?${params}`)
       .then((r) => r.json())
       .then((d) => {
@@ -320,16 +320,18 @@ export default function LeadsPage() {
   };
 
   const handleExportCsv = () => {
-    const dynFields = selectedCampaign?.leadFieldDefinitions || [];
-    const csv = generateCsv(filtered, dynFields);
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
+    if (!selectedCampaignId) return;
+    // Build the export URL — apply status filter if one is active
+    const exportUrl = statusFilter !== "all"
+      ? `/api/campaigns/${selectedCampaignId}/export?status=${statusFilter}`
+      : `/api/campaigns/${selectedCampaignId}/export`;
     const a = document.createElement("a");
-    a.href = url;
-    a.download = `leads-${selectedCampaign?.name || "export"}-${new Date().toISOString().split("T")[0]}.csv`;
+    a.href = exportUrl;
+    a.setAttribute("download", "");
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
-    toast.success(`Exported ${filtered.length} leads to CSV`);
+    document.body.removeChild(a);
+    toast.success(`Downloading all ${statusFilter !== "all" ? statusFilter : ""} leads as CSV…`);
   };
 
   const filtered = applyFilters(leads, aiFilters);

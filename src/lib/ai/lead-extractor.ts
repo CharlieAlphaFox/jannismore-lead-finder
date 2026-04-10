@@ -13,6 +13,7 @@ export interface StaticFields {
   email?: string;
   website?: string;
   phone?: string;
+  country?: string;
 }
 
 export interface StaticFieldsResult extends StaticFields, CostInfo {}
@@ -46,6 +47,7 @@ export async function extractStaticFields(
 - email: A valid email address (must contain @)
 - website: The main website URL
 - phone: A phone number
+- country: The full country name where this lead is located (e.g. "Kenya", "Brazil", "Nigeria", "South Africa"). Look in address fields, countryCode fields, or location data. Convert ISO codes to full names (e.g. "ke" → "Kenya", "br" → "Brazil", "za" → "South Africa", "ng" → "Nigeria").
 
 Rules:
 - ONLY return fields you can confidently find in the data
@@ -86,6 +88,8 @@ Rules:
       result.website = parsed.website.trim();
     if (parsed.phone && typeof parsed.phone === "string")
       result.phone = parsed.phone.trim();
+    if (parsed.country && typeof parsed.country === "string")
+      result.country = parsed.country.trim();
 
     return result;
   } catch (err) {

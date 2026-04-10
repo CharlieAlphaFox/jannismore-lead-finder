@@ -32,9 +32,21 @@ export const ACTOR_REGISTRY: ActorDefinition[] = [
     inputFieldDescriptions: {
       searchStringsArray: {
         label: "Search Terms",
-        placeholder: "e.g., plumber in Dallas TX, electrician in Austin TX",
+        placeholder: "e.g., coffee exporter in Nairobi Kenya\nfarm cooperative in São Paulo Brazil\nagricultural exporter in Buenos Aires",
         type: "string-array",
-        helpText: "Enter each search query on a new line or separated by commas. Include the business type and location.",
+        helpText: "Enter each search query on a new line or separated by commas. Always include the business type AND city/country for accurate geo-targeting.",
+      },
+      countryCode: {
+        label: "Country Code (ISO 2-letter, lowercase)",
+        placeholder: "e.g., ke, za, ng, br, ar, co",
+        type: "string",
+        helpText: "Restrict results to a specific country using its lowercase ISO 2-letter code. E.g. ke=Kenya, za=South Africa, ng=Nigeria, br=Brazil, ar=Argentina, co=Colombia, et=Ethiopia, gh=Ghana, tz=Tanzania, pe=Peru, cl=Chile.",
+      },
+      language: {
+        label: "Language Code",
+        placeholder: "e.g., en, pt-BR, es, es-419, fr",
+        type: "string",
+        helpText: "Language for search results. Must be an exact code: 'en' (English), 'pt-BR' (Portuguese Brazil), 'pt-PT' (Portuguese Portugal), 'es' (Spanish), 'es-419' (Spanish Latin America), 'fr' (French), 'ar' (Arabic), 'sw' (Swahili).",
       },
       maxCrawledPlacesPerSearch: {
         label: "Max Places Per Search Query",
@@ -55,9 +67,9 @@ export const ACTOR_REGISTRY: ActorDefinition[] = [
     inputFieldDescriptions: {
       searchStringsArray: {
         label: "Search Terms",
-        placeholder: "e.g., dentist in Miami FL, chiropractor in Orlando FL",
+        placeholder: "e.g., coffee exporter in Nairobi Kenya\nfarm cooperative in São Paulo Brazil",
         type: "string-array",
-        helpText: "Enter each search query on a new line or separated by commas. Include the business type and location.",
+        helpText: "Enter each search query on a new line or separated by commas. Always include the business type AND city/country.",
       },
       maxResults: {
         label: "Max Results",
@@ -78,9 +90,9 @@ export const ACTOR_REGISTRY: ActorDefinition[] = [
     inputFieldDescriptions: {
       queries: {
         label: "Search Queries",
-        placeholder: "e.g., best plumber in Dallas, HVAC companies near me",
+        placeholder: "e.g., coffee exporters Kenya\nfarm cooperatives Brazil\nagricultural suppliers South Africa",
         type: "string-array",
-        helpText: "Enter Google search queries, one per line or comma-separated.",
+        helpText: "Enter one query per line. Include country/region in each query for geo-targeted results (e.g. 'avocado exporters Kenya').",
       },
       maxPagesPerQuery: {
         label: "Max Pages Per Query",

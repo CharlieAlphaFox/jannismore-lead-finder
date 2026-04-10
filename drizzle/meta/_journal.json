@@ -8,6 +8,20 @@
       "when": 1773646673565,
       "tag": "0000_nappy_dazzler",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1773646673566,
+      "tag": "0001_add_country_to_leads",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1773646673567,
+      "tag": "0002_add_keyword_blacklist",
+      "breakpoints": true
     }
   ]
 }

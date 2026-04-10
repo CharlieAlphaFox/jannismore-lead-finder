@@ -15,6 +15,8 @@ import {
   DollarSign,
   Cpu,
   Cloud,
+  Sparkles,
+  CircleDot,
 } from "lucide-react";
 import {
   PieChart,
@@ -30,6 +32,32 @@ import {
 } from "recharts";
 
 interface CostData {
+  perLeadCosts: {
+    enriched: {
+      count: number;
+      costPerLead: number;
+      discoveryPerLead: number;
+      enrichmentPerLead: number;
+      totalSpend: number;
+    };
+    unenriched: {
+      count: number;
+      costPerLead: number;
+      totalSpend: number;
+    };
+  };
+  perLeadByCampaign: Array<{
+    campaignId: number;
+    campaignName: string;
+    enrichedCount: number;
+    enrichedCostTotal: number;
+    enrichedCostPerLead: number;
+    enrichedDiscoveryCostPerLead: number;
+    enrichedEnrichmentCostPerLead: number;
+    unenrichedCount: number;
+    unenrichedCostTotal: number;
+    unenrichedCostPerLead: number;
+  }>;
   totals: {
     apifyCost: number;
     llmCost: number;
@@ -154,6 +182,91 @@ export default function CostsPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Per-lead cost breakdown */}
+      <div className="grid gap-4 md:grid-cols-2">
+        <Card>
+          <CardContent className="pt-6">
+            <div className="flex items-start justify-between mb-4">
+              <div>
+                <p className="text-sm text-muted-foreground flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-green-500" /> Enriched Leads
+                </p>
+                <p className="text-3xl font-bold">{formatCost(data.perLeadCosts.enriched.costPerLead)}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">per lead · {data.perLeadCosts.enriched.count} leads</p>
+              </div>
+              <p className="text-sm font-medium text-muted-foreground">{formatCost(data.perLeadCosts.enriched.totalSpend)} total</p>
+            </div>
+            <div className="space-y-2 border-t pt-4">
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Discovery only</span>
+                <span className="font-medium">{formatCost(data.perLeadCosts.enriched.discoveryPerLead)}</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Enrichment</span>
+                <span className="font-medium">{formatCost(data.perLeadCosts.enriched.enrichmentPerLead)}</span>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="pt-6">
+            <div className="flex items-start justify-between mb-4">
+              <div>
+                <p className="text-sm text-muted-foreground flex items-center gap-1.5">
+                  <CircleDot className="h-3.5 w-3.5 text-slate-400" /> Non-Enriched Leads
+                </p>
+                <p className="text-3xl font-bold">{formatCost(data.perLeadCosts.unenriched.costPerLead)}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">per lead · {data.perLeadCosts.unenriched.count} leads</p>
+              </div>
+              <p className="text-sm font-medium text-muted-foreground">{formatCost(data.perLeadCosts.unenriched.totalSpend)} total</p>
+            </div>
+            <div className="border-t pt-4">
+              <p className="text-xs text-muted-foreground">Discovery cost only — these leads have not been enriched yet. Enrich them to unlock scores, contact info, and AI analysis.</p>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Per-lead cost by campaign */}
+      {data.perLeadByCampaign.some((c) => c.enrichedCount > 0 || c.unenrichedCount > 0) && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Cost Per Lead by Campaign</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Campaign</TableHead>
+                  <TableHead className="text-right">Enriched</TableHead>
+                  <TableHead className="text-right">Cost / Enriched</TableHead>
+                  <TableHead className="text-right text-muted-foreground text-xs">↳ Discovery</TableHead>
+                  <TableHead className="text-right text-muted-foreground text-xs">↳ Enrichment</TableHead>
+                  <TableHead className="text-right">Not Enriched</TableHead>
+                  <TableHead className="text-right">Cost / Not Enriched</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.perLeadByCampaign
+                  .filter((c) => c.enrichedCount > 0 || c.unenrichedCount > 0)
+                  .map((c) => (
+                    <TableRow key={c.campaignId}>
+                      <TableCell className="font-medium">{c.campaignName}</TableCell>
+                      <TableCell className="text-right">{c.enrichedCount}</TableCell>
+                      <TableCell className="text-right font-bold text-green-700">{c.enrichedCount > 0 ? formatCost(c.enrichedCostPerLead) : "—"}</TableCell>
+                      <TableCell className="text-right text-muted-foreground text-xs">{c.enrichedCount > 0 ? formatCost(c.enrichedDiscoveryCostPerLead) : "—"}</TableCell>
+                      <TableCell className="text-right text-muted-foreground text-xs">{c.enrichedCount > 0 ? formatCost(c.enrichedEnrichmentCostPerLead) : "—"}</TableCell>
+                      <TableCell className="text-right">{c.unenrichedCount}</TableCell>
+                      <TableCell className="text-right text-slate-500">{c.unenrichedCount > 0 ? formatCost(c.unenrichedCostPerLead) : "—"}</TableCell>
+                    </TableRow>
+                  ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>

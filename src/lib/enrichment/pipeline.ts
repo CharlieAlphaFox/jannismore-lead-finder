@@ -17,6 +17,24 @@ export function cancelEnrichment(campaignId: number) {
   cancelledEnrichments.add(campaignId);
 }
 
+const ENRICHMENT_TIMEOUT_MS = 2 * 60 * 1000; // 2 minutes
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Enrichment timed out after ${ms / 1000}s — skipping ${label}`)),
+      ms
+    );
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/** Public wrapper for per-lead timeout — use in single-lead enrich routes */
+export function withEnrichmentTimeout<T>(promise: Promise<T>, leadId: number): Promise<T> {
+  return withTimeout(promise, ENRICHMENT_TIMEOUT_MS, `lead ${leadId}`);
+}
+
 export async function enrichLead(
   leadId: number,
   _agencyType: string | null,
@@ -236,16 +254,36 @@ export async function enrichLead(
 
     return true;
   } catch (err) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    const isTimeout = errorMsg.includes("timed out");
+    console.error(`[enrichment] Lead ${leadId} ${isTimeout ? "timed out" : "failed"}: ${errorMsg}`);
+
+    // Preserve existing mappedData and append error details
+    const freshLead = db.select().from(leads).where(eq(leads.id, leadId)).get();
+    const existingMapped = (freshLead?.mappedData as Record<string, unknown>) || {};
+
     db.update(leads)
-      .set({ status: "new", updatedAt: new Date().toISOString() })
+      .set({
+        // Use "failed" so this lead is not retried automatically in the next enrichment run
+        status: "failed" as "new",
+        mappedData: {
+          ...existingMapped,
+          _enrichmentError: errorMsg,
+          _enrichmentFailedAt: new Date().toISOString(),
+          _enrichmentTimeout: isTimeout,
+        },
+        updatedAt: new Date().toISOString(),
+      })
       .where(eq(leads.id, leadId))
       .run();
+
     leadEmitter.emit("lead:status-changed", {
       leadId,
       campaignId: lead.campaignId!,
-      status: "new",
+      status: "failed",
     });
-    throw err;
+
+    return false;
   }
 }
 
@@ -345,6 +383,19 @@ export async function enrichCampaignLeads(
     ))
     .all();
 
+  // Also reset leads stuck in "failed" due to timeout so a manual re-run can pick them up
+  // (only when triggered manually, not auto-enrichment after discovery)
+  if (options?.manual) {
+    db.update(leads)
+      .set({ status: "new", updatedAt: new Date().toISOString() })
+      .where(and(eq(leads.campaignId, campaignId), eq(leads.status, "failed" as "new")))
+      .run();
+    const retryLeads = db.select().from(leads)
+      .where(and(eq(leads.campaignId, campaignId), eq(leads.status, "new")))
+      .all();
+    campaignLeads.splice(0, campaignLeads.length, ...retryLeads);
+  }
+
   const limit = options?.batchSize ?? 1;
   const concurrency = Math.max(1, options?.concurrency ?? 1);
   const leadsToProcess = campaignLeads.slice(0, limit);
@@ -361,15 +412,38 @@ export async function enrichCampaignLeads(
 
     const batch = leadsToProcess.slice(i, i + concurrency);
     const results = await Promise.allSettled(
-      batch.map((lead) => enrichLead(lead.id, agencyType, aiProvider, kpiDefs, fieldDefs, enrichActorIds))
+      batch.map((lead) =>
+        withTimeout(
+          enrichLead(lead.id, agencyType, aiProvider, kpiDefs, fieldDefs, enrichActorIds),
+          ENRICHMENT_TIMEOUT_MS,
+          `lead ${lead.id}`
+        )
+      )
     );
 
-    for (const result of results) {
+    for (let j = 0; j < results.length; j++) {
+      const result = results[j];
       if (result.status === "fulfilled") {
         if (result.value) enriched++;
-        else skipped++;
+        else failed++; // enrichLead returned false = handled error/timeout
       } else {
-        console.error(`Failed to enrich lead:`, result.reason);
+        // Unhandled rejection from withTimeout race (rare — enrichLead's own catch handles most)
+        const errorMsg = result.reason instanceof Error ? result.reason.message : String(result.reason);
+        console.error(`[enrichment] Unhandled rejection for lead ${batch[j].id}: ${errorMsg}`);
+        const existingMapped = (batch[j].mappedData as Record<string, unknown>) || {};
+        db.update(leads)
+          .set({
+            status: "failed" as "new",
+            mappedData: {
+              ...existingMapped,
+              _enrichmentError: errorMsg,
+              _enrichmentFailedAt: new Date().toISOString(),
+              _enrichmentTimeout: errorMsg.includes("timed out"),
+            },
+            updatedAt: new Date().toISOString(),
+          })
+          .where(eq(leads.id, batch[j].id))
+          .run();
         failed++;
       }
     }
