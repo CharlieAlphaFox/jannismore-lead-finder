@@ -34,6 +34,8 @@ export const campaigns = sqliteTable("campaigns", {
   maxPagesPerSearch: integer("max_pages_per_search").default(5),
   status: text("status", { enum: ["draft", "active", "paused", "completed"] }).notNull().default("draft"),
   enrichmentConcurrency: integer("enrichment_concurrency").default(0),
+  keywordBlacklist: text("keyword_blacklist", { mode: "json" }).$type<string[]>().default([]),
+  requireEmail: integer("require_email", { mode: "boolean" }).notNull().default(false),
   createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
   updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
 });
@@ -47,9 +49,10 @@ export const leads = sqliteTable("leads", {
   email: text("email"),
   phone: text("phone"),
   website: text("website"),
+  country: text("country"),
   score: integer("score").default(0),
   status: text("status", {
-    enum: ["new", "enriching", "qualified", "converted", "declined", "archived"],
+    enum: ["new", "enriching", "qualified", "converted", "declined", "archived", "failed"],
   }).notNull().default("new"),
   rawData: text("raw_data", { mode: "json" }).$type<Record<string, unknown>>().default({}),
   mappedData: text("mapped_data", { mode: "json" }).$type<Record<string, unknown>>().default({}),

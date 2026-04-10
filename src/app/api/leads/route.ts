@@ -9,7 +9,7 @@ export async function GET(req: NextRequest) {
   const url = new URL(req.url);
   const campaignId = url.searchParams.get("campaignId");
   const status = url.searchParams.get("status");
-  const limit = parseInt(url.searchParams.get("limit") || "500");
+  const limit = parseInt(url.searchParams.get("limit") || "10000");
   const offset = parseInt(url.searchParams.get("offset") || "0");
 
   const conditions = [];

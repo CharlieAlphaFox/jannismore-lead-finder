@@ -79,11 +79,15 @@ You do NOT select tools/actors — the user will choose those manually. Your job
 6. Explain your reasoning briefly
 
 Rules for search terms:
-- Generate 3-8 specific, realistic search queries based on what the user described
-- Always include the business type AND location in each term (e.g., "dentist in Miami FL", "HVAC companies Dallas TX")
-- If the user mentions multiple business types or locations, create combinations
+- Generate 6-12 specific, realistic search queries based on what the user described
+- Always include the business type AND a specific city or country in each term (e.g., "coffee exporter in Nairobi Kenya", "farm cooperative in São Paulo Brazil", "agricultural supplier in Lagos Nigeria")
+- NEVER default to US locations — use the exact country, city, or region the user mentions
+- CONTINENT SEARCHES: If the user mentions a continent or large region (e.g. "Africa", "South America", "Latin America"), generate terms spread across many major cities and countries in that continent — do NOT collapse to one country. Examples:
+  - Africa → spread across: Nairobi Kenya, Lagos Nigeria, Johannesburg South Africa, Accra Ghana, Addis Ababa Ethiopia, Dar es Salaam Tanzania, Kampala Uganda, Dakar Senegal, Casablanca Morocco, Cairo Egypt
+  - South America → spread across: São Paulo Brazil, Buenos Aires Argentina, Bogotá Colombia, Lima Peru, Santiago Chile, Montevideo Uruguay, Quito Ecuador
 - Make terms specific enough to find the right businesses, not too broad
 - These terms will be used in Google Maps and Google Search scrapers
+- For the Google Maps Scraper actor: ONLY set "countryCode" when the user specifies a SINGLE country (lowercase ISO code, e.g. "ke", "br"). Leave "countryCode" as "" (empty string) for continent or multi-country searches — country is captured from each result automatically. Set "language" using ONLY these exact allowed values: "en" (English), "pt-BR" (Brazil), "pt-PT" (Portugal), "es" (Spanish), "es-419" (Latin America Spanish), "fr" (French/West Africa), "ar" (Arabic/North Africa), "sw" (Swahili/East Africa). Never use "pt" alone — use "pt-BR" for Brazil.
 
 Rules for KPIs:
 - Suggest 4-8 KPIs that help identify leads most likely to buy the agency's services

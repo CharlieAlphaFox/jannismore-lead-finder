@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { leads, campaigns, type KpiDefinition, type LeadFieldDefinition } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
-import { enrichLead } from "@/lib/enrichment/pipeline";
+import { enrichLead, withEnrichmentTimeout } from "@/lib/enrichment/pipeline";
 import { getActorById } from "@/lib/apify/registry-server";
 import type { AIProvider } from "@/lib/ai/provider";
 
@@ -45,7 +45,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     : allEnrichActorIds;
 
   try {
-    await enrichLead(lead.id, null, aiProvider, kpiDefs, leadFieldDefs, enrichActorIds);
+    await withEnrichmentTimeout(
+      enrichLead(lead.id, null, aiProvider, kpiDefs, leadFieldDefs, enrichActorIds),
+      lead.id
+    );
     const updated = db.select().from(leads).where(eq(leads.id, parseInt(id))).get();
     return NextResponse.json(updated);
   } catch (err) {

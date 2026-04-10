@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/lib/db";
 import { leads, campaigns, apifyRuns, llmCosts } from "@/lib/db/schema";
-import { sql, eq } from "drizzle-orm";
+import { sql, eq, inArray, notInArray } from "drizzle-orm";
+
+const ENRICHED_STATUSES = ["qualified", "converted", "declined", "archived"] as const;
+const UNENRICHED_STATUSES = ["new", "enriching"] as const;
 
 export async function GET() {
   const db = getDb();
@@ -90,6 +93,58 @@ export async function GET() {
     };
   });
 
+  // --- Per-lead cost breakdown: enriched vs non-enriched ---
+  const enrichedLeads = db.select({
+    count: sql<number>`count(*)`,
+    totalLlm: sql<number>`COALESCE(SUM(${leads.llmCostUsd}), 0)`,
+    totalApify: sql<number>`COALESCE(SUM(${leads.apifyCostUsd}), 0)`,
+    discoveryLlm: sql<number>`COALESCE(SUM(${leads.discoveryLlmCostUsd}), 0)`,
+    discoveryApify: sql<number>`COALESCE(SUM(${leads.discoveryApifyCostUsd}), 0)`,
+  }).from(leads).where(inArray(leads.status, [...ENRICHED_STATUSES])).get() ?? { count: 0, totalLlm: 0, totalApify: 0, discoveryLlm: 0, discoveryApify: 0 };
+
+  const unenrichedLeads = db.select({
+    count: sql<number>`count(*)`,
+    totalLlm: sql<number>`COALESCE(SUM(${leads.llmCostUsd}), 0)`,
+    totalApify: sql<number>`COALESCE(SUM(${leads.apifyCostUsd}), 0)`,
+  }).from(leads).where(inArray(leads.status, [...UNENRICHED_STATUSES])).get() ?? { count: 0, totalLlm: 0, totalApify: 0 };
+
+  const enrichedCount = enrichedLeads.count;
+  const enrichedTotal = enrichedLeads.totalLlm + enrichedLeads.totalApify;
+  const enrichedDiscovery = enrichedLeads.discoveryLlm + enrichedLeads.discoveryApify;
+  const enrichedEnrichmentOnly = enrichedTotal - enrichedDiscovery;
+
+  const unenrichedCount = unenrichedLeads.count;
+  const unenrichedTotal = unenrichedLeads.totalLlm + unenrichedLeads.totalApify;
+
+  // Per-campaign enriched vs non-enriched breakdown
+  const perLeadByCampaign = allCampaigns.map((c) => {
+    const eRow = db.select({
+      count: sql<number>`count(*)`,
+      total: sql<number>`COALESCE(SUM(${leads.llmCostUsd} + ${leads.apifyCostUsd}), 0)`,
+      discoveryTotal: sql<number>`COALESCE(SUM(${leads.discoveryLlmCostUsd} + ${leads.discoveryApifyCostUsd}), 0)`,
+    }).from(leads).where(sql`${leads.campaignId} = ${c.id} AND ${leads.status} IN ('qualified','converted','declined','archived')`).get()
+      ?? { count: 0, total: 0, discoveryTotal: 0 };
+
+    const uRow = db.select({
+      count: sql<number>`count(*)`,
+      total: sql<number>`COALESCE(SUM(${leads.llmCostUsd} + ${leads.apifyCostUsd}), 0)`,
+    }).from(leads).where(sql`${leads.campaignId} = ${c.id} AND ${leads.status} IN ('new','enriching')`).get()
+      ?? { count: 0, total: 0 };
+
+    return {
+      campaignId: c.id,
+      campaignName: c.name,
+      enrichedCount: eRow.count,
+      enrichedCostTotal: round(eRow.total),
+      enrichedCostPerLead: eRow.count > 0 ? round(eRow.total / eRow.count) : 0,
+      enrichedDiscoveryCostPerLead: eRow.count > 0 ? round(eRow.discoveryTotal / eRow.count) : 0,
+      enrichedEnrichmentCostPerLead: eRow.count > 0 ? round((eRow.total - eRow.discoveryTotal) / eRow.count) : 0,
+      unenrichedCount: uRow.count,
+      unenrichedCostTotal: round(uRow.total),
+      unenrichedCostPerLead: uRow.count > 0 ? round(uRow.total / uRow.count) : 0,
+    };
+  });
+
   const byOperation = db
     .select({
       operation: llmCosts.operation,
@@ -108,6 +163,21 @@ export async function GET() {
     .all();
 
   return NextResponse.json({
+    perLeadCosts: {
+      enriched: {
+        count: enrichedCount,
+        costPerLead: enrichedCount > 0 ? round(enrichedTotal / enrichedCount) : 0,
+        discoveryPerLead: enrichedCount > 0 ? round(enrichedDiscovery / enrichedCount) : 0,
+        enrichmentPerLead: enrichedCount > 0 ? round(enrichedEnrichmentOnly / enrichedCount) : 0,
+        totalSpend: round(enrichedTotal),
+      },
+      unenriched: {
+        count: unenrichedCount,
+        costPerLead: unenrichedCount > 0 ? round(unenrichedTotal / unenrichedCount) : 0,
+        totalSpend: round(unenrichedTotal),
+      },
+    },
+    perLeadByCampaign,
     totals: {
       apifyCost: round(totalApifyCost),
       llmCost: round(totalLlmCost),
